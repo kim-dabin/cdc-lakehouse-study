@@ -21,7 +21,7 @@ def refresh():
     raise TimeoutError('Runner still active after 20 minutes; inspect before retry')
 
 with DAG('lakehouse_refresh', start_date=datetime(2026,1,1,tzinfo=timezone.utc),
-         schedule='*/5 * * * *', catchup=False, max_active_runs=1,
+         schedule='*/30 * * * *', catchup=False, max_active_runs=1,
          is_paused_upon_creation=True, default_args={'retries':0},
          dagrun_timeout=timedelta(minutes=25), tags=['cdc','iceberg','dbt']) as dag:
     PythonOperator(task_id='silver_then_dbt_build', python_callable=refresh)

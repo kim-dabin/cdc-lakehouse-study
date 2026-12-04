@@ -20,8 +20,11 @@ CREATE DATABASE IF NOT EXISTS lake.`default`;
 CREATE DATABASE IF NOT EXISTS lake.bronze;
 CREATE DATABASE IF NOT EXISTS lake.silver;
 CREATE DATABASE IF NOT EXISTS lake.gold;
--- One Bronze table per Kafka topic (since 2026-11-01). Same columns as the earlier
--- single table lake.bronze.cdc_events; `topic` is kept for provenance.
+-- One Bronze table per Kafka topic; `topic` is kept for provenance.
+-- Table properties below: every checkpoint is a commit opportunity, and after
+-- 'flink.max-continuous-empty-commits' checkpoints without data the sink still writes
+-- an empty snapshot. Replaced metadata.json files are kept unless
+-- 'write.metadata.delete-after-commit.enabled' is true; 'previous-versions-max' is how many stay.
 CREATE TABLE IF NOT EXISTS lake.bronze.orders (
  payload STRING,
  topic STRING,
@@ -29,7 +32,12 @@ CREATE TABLE IF NOT EXISTS lake.bronze.orders (
  kafka_offset BIGINT,
  kafka_ts TIMESTAMP_LTZ(3),
  ingested_at TIMESTAMP_LTZ(3)
-) WITH ('format-version'='2', 'write.format.default'='parquet');
+) WITH (
+ 'format-version'='2', 'write.format.default'='parquet',
+ 'write.metadata.delete-after-commit.enabled'='true',
+ 'write.metadata.previous-versions-max'='20',
+ 'flink.max-continuous-empty-commits'='360'
+);
 CREATE TABLE IF NOT EXISTS lake.bronze.payments (
  payload STRING,
  topic STRING,
@@ -37,7 +45,12 @@ CREATE TABLE IF NOT EXISTS lake.bronze.payments (
  kafka_offset BIGINT,
  kafka_ts TIMESTAMP_LTZ(3),
  ingested_at TIMESTAMP_LTZ(3)
-) WITH ('format-version'='2', 'write.format.default'='parquet');
+) WITH (
+ 'format-version'='2', 'write.format.default'='parquet',
+ 'write.metadata.delete-after-commit.enabled'='true',
+ 'write.metadata.previous-versions-max'='20',
+ 'flink.max-continuous-empty-commits'='360'
+);
 CREATE TABLE IF NOT EXISTS lake.bronze.refunds (
  payload STRING,
  topic STRING,
@@ -45,7 +58,12 @@ CREATE TABLE IF NOT EXISTS lake.bronze.refunds (
  kafka_offset BIGINT,
  kafka_ts TIMESTAMP_LTZ(3),
  ingested_at TIMESTAMP_LTZ(3)
-) WITH ('format-version'='2', 'write.format.default'='parquet');
+) WITH (
+ 'format-version'='2', 'write.format.default'='parquet',
+ 'write.metadata.delete-after-commit.enabled'='true',
+ 'write.metadata.previous-versions-max'='20',
+ 'flink.max-continuous-empty-commits'='360'
+);
 
 -- Raw envelopes are append records, not a decoded upsert changelog.
 -- Null Kafka tombstones are skipped; the preceding op=d envelope is retained.

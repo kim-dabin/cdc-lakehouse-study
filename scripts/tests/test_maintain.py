@@ -339,6 +339,11 @@ class MaintenanceTests(unittest.TestCase):
         self.assertFalse(self.calls(cursor, "remove_orphan_files"))
         self.assertEqual(set(result["before"]), set(result["after"]))
 
+    def test_literal_escapes_quotes_and_backslashes_for_spark(self):
+        self.assertEqual(maintain.literal("a'b"), r"'a\'b'")
+        self.assertEqual(maintain.literal(r"a\b"), r"'a\\b'")
+        self.assertEqual(maintain.literal("a\\'b"), r"'a\\\'b'")
+
     def test_identifier_quoting_keeps_catalog_names_inside_one_identifier(self):
         table = maintain.Table("gold", "a.b`c")
         self.assertEqual(table.sql, "lake.gold.`a.b``c`")
@@ -367,12 +372,26 @@ class EntryPointTests(unittest.TestCase):
         self.assertFalse(result["apply"])
         self.assertTrue(result["started_at"].endswith("+00:00"))
         self.assertTrue(result["finished_at"].endswith("+00:00"))
-        self.assertIn("실행 전: 테이블 | 행 수", output)
-        self.assertIn("실행 후: 테이블 | 행 수", output)
+        self.assertEqual(output.count("현재 상태: 테이블 | 행 수"), 1)
+        self.assertNotIn("실행 전: 테이블", output)
+        self.assertNotIn("실행 후: 테이블", output)
         self.assertIn("lake.bronze.cdc_events가 남아 있어요", output)
         printed = next(json.loads(line) for line in output.splitlines() if line.startswith("{"))
         self.assertEqual(printed, result)
         self.assertTrue(cursor.closed)
+
+    def test_only_apply_actions_print_before_and_after_tables(self):
+        for args in (["status", "--apply"], ["props"], ["expire"], ["orphans"], ["all"],
+                     ["props", "--apply"], ["expire", "--apply"],
+                     ["orphans", "--apply"], ["all", "--apply"]):
+            with self.subTest(args=args):
+                code, result, output, _, _ = self.invoke(args)
+                self.assertEqual(code, 0)
+                applies = result["apply"] and result["action"] != "status"
+                self.assertEqual(output.count("실행 전: 테이블 | 행 수"), int(applies))
+                self.assertEqual(output.count("실행 후: 테이블 | 행 수"), int(applies))
+                self.assertEqual(output.count("현재 상태: 테이블 | 행 수"), int(not applies))
+                self.assertTrue(result["before"] and result["after"])
 
     def test_row_count_failure_has_nonzero_exit_and_persisted_evidence(self):
         cursor = FakeCursor()

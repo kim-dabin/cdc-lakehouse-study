@@ -32,7 +32,7 @@ PARTITION_STATE = "lesson07.partition."
 
 
 def literal(value):
-    return "'" + str(value).replace("'", "''") + "'"
+    return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def orphan_counts(rows):

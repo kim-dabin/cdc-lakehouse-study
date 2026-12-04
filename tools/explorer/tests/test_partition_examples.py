@@ -39,14 +39,15 @@ class PartitionExamplesTests(unittest.TestCase):
                 self.assertRegex(sources[0], r"^lake\.lesson07\.s07_demo_partition_(grow|compact)_partitioned\.files$")
                 seen.add(sources[0])
                 for clause in ("count(*) data_files", "sum(file_size_in_bytes) data_bytes",
-                               "WHERE content = 0", "GROUP BY partition.event_date",
-                               "ORDER BY partition.event_date"):
+                               "WHERE content = 0", "GROUP BY partition.event_date"):
                     self.assertIn(clause, sql)
+                if "HAVING" not in sql:
+                    self.assertTrue(sql.endswith("ORDER BY partition.event_date"))
         self.assertEqual(len(seen), 2)
         target = examples[-1][1]
         self.assertIn("partition_grow_partitioned.files", target)
         self.assertIn("partition.event_date < DATE '2026-01-04'", target)
-        self.assertIn("HAVING count(*) > 2", target)
+        self.assertTrue(target.endswith("HAVING count(*) > 2 ORDER BY event_date"))
 
     def test_existing_session08_checks_and_property_sql_remain_available(self):
         examples = dict(self.examples())

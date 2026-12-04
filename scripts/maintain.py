@@ -22,7 +22,7 @@ ACTIONS = ("status", "props", "expire", "orphans", "all")
 
 
 def literal(value):
-    return "'" + str(value).replace("'", "''") + "'"
+    return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def identifier(value):
@@ -243,7 +243,9 @@ class Maintenance:
 
 
 def print_measurements(result):
-    for phase, label in (("before", "실행 전"), ("after", "실행 후")):
+    phases = ((("before", "실행 전"), ("after", "실행 후"))
+              if result["apply"] and result["action"] != "status" else (("after", "현재 상태"),))
+    for phase, label in phases:
         print(f"{label}: 테이블 | 행 수 | snapshot id | snapshot 수 | metadata_log 수 | 속성 값 | 누락 | 값 다름")
         for table, values in result[phase].items():
             props = ", ".join(f"{k}={v if v is not None else '없음'}" for k, v in values["properties"].items())

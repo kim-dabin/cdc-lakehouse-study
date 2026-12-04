@@ -92,6 +92,11 @@ class PartitionTests(unittest.TestCase):
         self.grown()
         self.lesson.compact()
 
+    def test_literal_escapes_quotes_and_backslashes_for_spark(self):
+        self.assertEqual(lab.literal("a'b"), r"'a\'b'")
+        self.assertEqual(lab.literal(r"a\b"), r"'a\\b'")
+        self.assertEqual(lab.literal("a\\'b"), r"'a\\\'b'")
+
     def test_partition_table_is_separate_and_uses_validated_run_id(self):
         self.assertEqual(self.lesson.tables, {"partitioned": "lake.lesson07.s07_test_partitioned"})
         for run_id in ("s06-test", "s07-a.b", "s07-a;DROP", "s07-A", "s07-a\n"):
@@ -162,7 +167,9 @@ class PartitionTests(unittest.TestCase):
         self.compacted()
         calls = [q for q in self.cur.queries if q.startswith("CALL")]
         self.assertEqual(calls, ["CALL lake.system.rewrite_data_files(table => 'lesson07.s07_test_partitioned', "
-                                 "where => 'event_date < DATE ''2026-01-04''', options => map('min-input-files','2'))"])
+                                 "where => 'event_date < DATE \\'2026-01-04\\'', options => map('min-input-files','2'))"])
+        self.assertIn(r"\'2026-01-04\'", calls[0])
+        self.assertNotIn("''2026-01-04''", calls[0])
         self.assertEqual(self.cur.files, dict.fromkeys(lab.PARTITION_DATES[:-1], 1) | {lab.ACTIVE_DATE: 3})
         self.assertTrue(self.lesson.verify())
         result = next(r for r in self.lesson.records if r.get("procedure"))

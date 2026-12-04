@@ -22,6 +22,13 @@ STEPS = ("prepare", "grow", "compact", "expire", "orphans", "manifests",
 SCHEMA = "event_id STRING, order_id STRING, amount BIGINT, event_ts TIMESTAMP"
 BASE_ROWS = "lesson07.grow.rows"
 BASE_SUM = "lesson07.grow.checksum"
+PARTITION_DATES = ("2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04")
+ACTIVE_DATE = PARTITION_DATES[-1]
+PARTITION_STEPS = tuple("partition-" + step for step in
+                        ("prepare", "grow", "compact", "append", "verify"))
+PARTITION_COMMITS = 3
+ACTIVE_COMMITS = 2
+PARTITION_STATE = "lesson07.partition."
 
 
 def literal(value):
@@ -303,29 +310,212 @@ class Lesson:
                     message="이 run-id의 지정 테이블 3개만 DROP TABLE PURGE했어요.")
 
 
+class PartitionLesson(Lesson):
+    """Keep the optional partition scenario isolated from the original measurements."""
+
+    def __init__(self, cur, run_id):
+        super().__init__(cur, run_id)
+        self.tables = {"partitioned": f"lake.lesson07.{run_id.replace('-', '_')}_partitioned"}
+
+    @property
+    def table(self):
+        return self.tables["partitioned"]
+
+    @staticmethod
+    def validate_commits(commits, minimum=2):
+        if isinstance(commits, bool) or not isinstance(commits, int) or commits < minimum:
+            raise ValueError(f"파티션 커밋 횟수는 {minimum} 이상의 정수로 지정하세요.")
+
+    def state(self):
+        props = dict(self.sql(f"SHOW TBLPROPERTIES {self.table}", True))
+        return {key.removeprefix(PARTITION_STATE): json.loads(value)
+                for key, value in props.items() if key.startswith(PARTITION_STATE)}
+
+    def save(self, phase, value):
+        # Table properties keep baselines available across separate CLI actions.
+        self.sql(f"ALTER TABLE {self.table} SET TBLPROPERTIES "
+                 f"({literal(PARTITION_STATE + phase)}={literal(json.dumps(value))})")
+
+    def prepare(self):
+        self.sql("CREATE NAMESPACE IF NOT EXISTS lake.lesson07")
+        existing = self.sql("SHOW TABLES IN lake.lesson07", True)
+        if any(row[1] == self.table.rsplit('.', 1)[1] for row in existing):
+            raise ValueError("이 run-id의 파티션 테이블이 있어요. 새 run-id로 시작하거나 각 단계의 action을 쓰세요.")
+        self.sql(f"CREATE TABLE {self.table} (event_id STRING, amount BIGINT, event_date DATE) "
+                 "USING iceberg PARTITIONED BY (event_date)")
+        self.record("partition-prepare", tables=self.tables, dates=list(PARTITION_DATES), active_date=ACTIVE_DATE,
+                    message="앞의 세 날짜는 마감 파티션, 마지막 날짜는 활성 파티션이에요.")
+        self.measure("partition-prepare")
+
+    def measure(self, after="partition-measure"):
+        files = self.sql(f"SELECT partition.event_date, count(*), sum(file_size_in_bytes) "
+                         f"FROM {self.table}.files WHERE content = 0 "
+                         "GROUP BY partition.event_date ORDER BY partition.event_date", True)
+        totals = self.sql(f"SELECT event_date, count(*), sum(amount) FROM {self.table} "
+                          "GROUP BY event_date ORDER BY event_date", True)
+        result = {str(day): {"data_files": int(count), "data_bytes": int(size),
+                             "rows": 0, "checksum": 0} for day, count, size in files}
+        for day, rows, checksum in totals:
+            result.setdefault(str(day), {"data_files": 0, "data_bytes": 0})
+            result[str(day)].update(rows=int(rows), checksum=int(checksum))
+        self.measurements.append({"after": after, "partitions": result})
+        for day, values in sorted(result.items()):
+            self.record("partition-measure", after=after, table="partitioned", event_date=day,
+                        partition_kind="활성 파티션" if day == ACTIVE_DATE else "마감 파티션", **values)
+        return result
+
+    def insert_partition(self, day, number):
+        self.sql(f"INSERT INTO {self.table} VALUES "
+                 f"({literal(day + '-e' + str(number))}, {number * 100}, DATE {literal(day)})")
+
+    @staticmethod
+    def totals_match(partitions, commits, active_commits=0):
+        return (set(partitions) == set(PARTITION_DATES) and
+                all({key: partitions[day][key] for key in ("rows", "checksum")} ==
+                    expected(commits + (active_commits if day == ACTIVE_DATE else 0))
+                    for day in PARTITION_DATES))
+
+    def check(self, phase, match, **data):
+        self.record("partition-" + phase, match=match, **data)
+        if not match:
+            raise AssertionError("파티션 유지보수의 기대와 달라요. partition-measure 기록을 확인하세요.")
+
+    def grow(self, commits=PARTITION_COMMITS):
+        self.validate_commits(commits)
+        if self.state() or self.measure("partition-grow-before"):
+            raise ValueError("partition-grow는 비어 있는 새 실험에서 한 번만 실행하세요.")
+        for number in range(1, commits + 1):
+            for day in PARTITION_DATES:
+                self.insert_partition(day, number)
+        current = self.measure("partition-grow")
+        self.check("grow", self.totals_match(current, commits) and
+                   all(p["data_files"] >= 2 for p in current.values()), commits=commits,
+                   message="날짜마다 같은 횟수로 작은 커밋을 쌓았어요.")
+        self.save("grow", {"commits": commits, "partitions": current})
+
+    @staticmethod
+    def same_contents(left, right):
+        return (set(left) == set(right) and all(
+            all(left[day][key] == right[day][key] for key in ("data_files", "rows", "checksum"))
+            for day in left))
+
+    def compact_match(self, grow, compact):
+        return (self.totals_match(compact, grow["commits"]) and
+                all(0 < compact[day]["data_files"] < grow["partitions"][day]["data_files"]
+                    for day in PARTITION_DATES[:-1]) and
+                compact[ACTIVE_DATE]["data_files"] == grow["partitions"][ACTIVE_DATE]["data_files"])
+
+    def compact(self):
+        state = self.state()
+        if "grow" not in state or "compact" in state:
+            raise ValueError("partition-grow 뒤에 partition-compact를 한 번만 실행하세요.")
+        self.check("compact-before", self.same_contents(
+            self.measure("partition-compact-before"), state["grow"]["partitions"]))
+        predicate = f"event_date < DATE '{ACTIVE_DATE}'"
+        self.procedure_result("partition-compact", "rewrite_data_files", "partitioned",
+                              f", where => {literal(predicate)}, "
+                              "options => map('min-input-files','2')")
+        current = self.measure("partition-compact")
+        self.check("compact", self.compact_match(state["grow"], current),
+                   message="마감 파티션만 합쳤어요. 활성 파티션 파일 수와 모든 행 수·합계를 비교했어요.")
+        self.save("compact", current)
+
+    def append(self, commits=ACTIVE_COMMITS):
+        self.validate_commits(commits, minimum=1)
+        state = self.state()
+        if "compact" not in state or "append" in state:
+            raise ValueError("partition-compact 뒤에 partition-append를 한 번만 실행하세요.")
+        self.check("append-before", self.same_contents(
+            self.measure("partition-append-before"), state["compact"]))
+        start = state["grow"]["commits"]
+        for number in range(start + 1, start + commits + 1):
+            self.insert_partition(ACTIVE_DATE, number)
+        self.save("append", commits)
+        self.check("append", self.verify(after="partition-append"), commits=commits,
+                   message="활성 파티션에만 더 썼어요. 마감 파티션 파일 수가 그대로인지 비교했어요.")
+
+    def verify(self, after="partition-verify"):
+        current = self.measure(after)
+        state = self.state()
+        grow, compact = state.get("grow"), state.get("compact")
+        extra = state.get("append", 0)
+        match = bool(grow and compact and
+                     self.totals_match(grow["partitions"], grow["commits"]) and
+                     all(p["data_files"] >= 2 for p in grow["partitions"].values()) and
+                     self.compact_match(grow, compact) and
+                     self.totals_match(current, grow["commits"], extra) and
+                     all(current[day]["data_files"] == compact[day]["data_files"]
+                         for day in PARTITION_DATES[:-1]) and
+                     (current[ACTIVE_DATE]["data_files"] > compact[ACTIVE_DATE]["data_files"] if extra else
+                      current[ACTIVE_DATE]["data_files"] == compact[ACTIVE_DATE]["data_files"]))
+        # A later successful read must not erase a failure observed in this run.
+        match = match and not any(r.get("match") is False for r in self.records)
+        self.record("partition-verify", match=match, active_commits=extra,
+                    message="마감 파티션 파일 수와 활성 파티션 쓰기 전후의 행 수·합계를 비교했어요.")
+        return match
+
+    def all(self, commits=PARTITION_COMMITS, stop_after=None, active_commits=ACTIVE_COMMITS):
+        self.validate_commits(commits)
+        self.validate_commits(active_commits, minimum=1)
+        if stop_after is not None and stop_after not in PARTITION_STEPS:
+            raise ValueError("stop-after는 파티션 실험 단계 이름으로 지정하세요.")
+        for step in PARTITION_STEPS:
+            action = getattr(self, step.removeprefix("partition-"))
+            result = (action(commits) if step == "partition-grow" else
+                      action(active_commits) if step == "partition-append" else action())
+            if step == "partition-verify" and not result:
+                raise AssertionError("파티션 유지보수 뒤 결과가 달라요. partition-verify 기록을 확인하세요.")
+            if step == stop_after:
+                break
+
+    def clean(self):
+        self.sql(f"DROP TABLE IF EXISTS {self.table} PURGE")
+        self.record("clean", tables=[self.table], message="이 run-id의 지정 파티션 테이블 1개만 DROP TABLE PURGE했어요.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=(*STEPS, "measure", "all", "clean"))
+    parser.add_argument("action", choices=(*STEPS, "measure", "all", "clean",
+                                         *PARTITION_STEPS, "partition-measure", "partition-all"))
     parser.add_argument("--run-id", required=True, help="실습별 고유 ID. 예: s07-myname-01")
     parser.add_argument("--commits", type=int, default=120, help="grow의 커밋 횟수예요. 기본 120, 메타데이터 비교는 100 초과로 실행해요.")
-    parser.add_argument("--stop-after", choices=STEPS, help="all을 지정 단계 뒤에 멈춰요.")
+    parser.add_argument("--partition-commits", type=int, default=PARTITION_COMMITS,
+                        help="파티션마다 쌓을 커밋 횟수예요. 기본 3, 최소 2예요.")
+    parser.add_argument("--active-commits", type=int, default=ACTIVE_COMMITS,
+                        help="활성 파티션에 더 쌓을 커밋 횟수예요. 기본 2예요.")
+    parser.add_argument("--stop-after", choices=(*STEPS, *PARTITION_STEPS), help="all/partition-all을 지정 단계 뒤에 멈춰요.")
     args = parser.parse_args()
-    if args.stop_after and args.action != "all":
-        parser.error("--stop-after는 all에서 쓰세요.")
+    partition_action = args.action.startswith("partition-")
+    if args.stop_after and (args.action not in ("all", "partition-all") or
+                           args.stop_after not in (PARTITION_STEPS if partition_action else STEPS)):
+        parser.error("--stop-after는 all/partition-all에서 같은 실험의 단계 이름으로 쓰세요.")
     if args.commits < 1:
         parser.error("--commits는 1 이상으로 지정하세요.")
+    if args.partition_commits < 2 or args.active_commits < 1:
+        parser.error("--partition-commits는 2 이상, --active-commits는 1 이상으로 지정하세요.")
     # 연결 전에 ID부터 확인해요.
     Lesson(None, args.run_id)
     with connect() as conn:
-        lesson = Lesson(conn.cursor(), args.run_id)
+        lesson = (PartitionLesson if partition_action else Lesson)(conn.cursor(), args.run_id)
         lesson.sql("SET spark.sql.session.timeZone=UTC")
-        if args.action == "all":
+        if args.action == "partition-all":
+            lesson.all(args.partition_commits, args.stop_after, args.active_commits)
+        elif args.action == "partition-grow":
+            lesson.grow(args.partition_commits)
+        elif args.action == "partition-append":
+            lesson.append(args.active_commits)
+        elif args.action == "all":
             lesson.all(args.commits, args.stop_after)
         elif args.action == "grow":
             lesson.grow(args.commits)
         else:
-            result = getattr(lesson, args.action.replace("-", "_"))()
-            if args.action == "verify" and not result:
+            action = args.action.removeprefix("partition-") if partition_action else args.action
+            result = getattr(lesson, action.replace("-", "_"))()
+            if args.action == "clean":
+                PartitionLesson(lesson.cur, args.run_id).clean()
+            if action == "verify" and not result:
+                if partition_action:
+                    raise AssertionError("파티션 기준값이 없거나 결과가 달라요. partition-verify 기록을 확인하세요.")
                 raise AssertionError("grow 기준값이 없거나 결과가 달라요. verify 기록을 확인하세요.")
 
 

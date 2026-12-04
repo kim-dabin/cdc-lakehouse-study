@@ -19,13 +19,19 @@ def lesson_examples():
 class Session07ExamplesTests(unittest.TestCase):
     def test_names_guard_and_exact_demo_table_scope(self):
         examples = lesson_examples()
-        self.assertEqual(len(examples), 8)
+        self.assertEqual(len(examples), 11)
         self.assertEqual(len({name for name, _ in examples}), len(examples))
         seen = set()
         for name, sql in examples:
             with self.subTest(name=name):
                 validate_sql(sql)
                 self.assertTrue(sql.startswith("SELECT "))
+                if name.startswith("7회차 · partition "):
+                    sources = re.findall(r"\bFROM ([\w.]+)", sql)
+                    self.assertEqual(len(sources), 1)
+                    self.assertRegex(sources[0], r"^lake\.lesson07\.s07_demo_partition_(grow|compact)_partitioned\.files$")
+                    self.assertNotRegex(sql, r"(?i)\b(CALL|WITH|JOIN)\b|[;{}]")
+                    continue
                 self.assertNotRegex(sql, r"(?i)\b(CALL|WITH|JOIN|WHERE)\b|\.changes\b|[;{}]")
                 sources = re.findall(r"\bFROM ([\w.]+)", sql)
                 self.assertTrue(sources)

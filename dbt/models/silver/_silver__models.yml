@@ -4,6 +4,8 @@ models:
     description: Silver core order dimension. One row per order that is not deleted; order_date is the Asia/Seoul calendar date.
     config:
       contract: {enforced: true}
+      meta:
+        role: dimension
     columns:
       - name: order_id
         data_type: string
@@ -23,6 +25,8 @@ models:
     description: Silver core payment fact at the smallest grain. One row per payment that is not deleted.
     config:
       contract: {enforced: true}
+      meta:
+        role: fact
     columns:
       - name: payment_id
         data_type: string
@@ -46,6 +50,8 @@ models:
     description: Silver core refund fact at the smallest grain. One row per refund that is not deleted; order_id comes from its payment.
     config:
       contract: {enforced: true}
+      meta:
+        role: fact
     columns:
       - name: refund_id
         data_type: string

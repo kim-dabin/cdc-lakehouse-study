@@ -4,6 +4,8 @@ models:
     description: Gold order-level mart built from the Silver core. Order-date basis net payments per order, not accounting revenue.
     config:
       contract: {enforced: true}
+      meta:
+        role: mart
     columns:
       - name: order_id
         data_type: string
@@ -29,6 +31,8 @@ models:
     description: Gold daily mart. One row per order date, summed from mart_order_settlement.
     config:
       contract: {enforced: true}
+      meta:
+        role: mart
     columns:
       - name: order_date
         data_type: date

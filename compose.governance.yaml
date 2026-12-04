@@ -3,7 +3,7 @@
 #   ./scripts/lab.sh -f compose.yaml -f compose.governance.yaml up -d om-server
 # Ingest metadata, dbt lineage and contracts:
 #   ./scripts/governance.sh
-# UI: http://127.0.0.1:28585 (admin@open-metadata.org / admin, local lab only)
+# UI: http://127.0.0.1:${HOST_PORT_OPENMETADATA:-28585} (admin@open-metadata.org / admin, local lab only)
 # Needs about 3 GB of free memory for the server, search and database.
 x-om-env: &om-env
   SERVER_PORT: "8585"
@@ -69,7 +69,7 @@ services:
     profiles: [governance]
     restart: unless-stopped
     environment: *om-env
-    ports: ["127.0.0.1:28585:8585"]
+    ports: ["127.0.0.1:${HOST_PORT_OPENMETADATA:-28585}:8585"]
     depends_on:
       om-db: {condition: service_healthy}
       om-search: {condition: service_healthy}

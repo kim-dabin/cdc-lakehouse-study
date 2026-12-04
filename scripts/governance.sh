@@ -18,4 +18,6 @@ done
 "${LAB[@]}" --profile governance-run run --rm -T om-ingestion ingest -c /workspace/.runtime/om/dbt.yaml
 "${LAB[@]}" exec -T runner python governance/openmetadata/om_api.py contracts
 "${LAB[@]}" exec -T runner python governance/openmetadata/om_api.py lineage
-echo "OpenMetadata: http://127.0.0.1:28585 (service cdc_lakehouse)"
+# Resolve HOST_PORT_OPENMETADATA with the same Compose environment as the ingestion commands.
+HOST_PORT_OPENMETADATA=$("${LAB[@]}" --profile governance config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["om-server"]["ports"][0]["published"])')
+echo "OpenMetadata: http://127.0.0.1:${HOST_PORT_OPENMETADATA} (service cdc_lakehouse)"

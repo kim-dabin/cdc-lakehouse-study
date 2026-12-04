@@ -14,7 +14,7 @@ services:
       MCP_ENABLED: "false"
       GITHUB_RELEASE_INFO_ENABLED: "false"
     ports:
-      - "127.0.0.1:28082:8080"
+      - "127.0.0.1:${HOST_PORT_KAFKA_UI:-28082}:8080"
     mem_limit: 512m
     cpus: "0.50"
     logging:
@@ -43,7 +43,7 @@ services:
       MAX_ROWS: "500"
       QUERY_TIMEOUT_SECONDS: "60"
     ports:
-      - "127.0.0.1:28090:8000"
+      - "127.0.0.1:${HOST_PORT_EXPLORER:-28090}:8000"
     mem_limit: 512m
     cpus: "0.50"
     logging:
